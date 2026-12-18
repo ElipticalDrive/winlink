@@ -679,3 +679,7 @@ Layout:
 - `guest/agent/agent.c`: the agent (C, mingw-w64).
 - `guest/apps.ps1`: app enumeration.
 - `guest/unattend/`: unattended setup.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
