@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install X11 test dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libx11-6
+      - name: Run tests
+        run: xvfb-run -a python3 -m unittest discover host/tests
+      - name: Check installer syntax
+        run: sh -n install.sh
+
+  guest-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 make
+      - name: Build agent
+        run: make -B -C guest/agent

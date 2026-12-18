@@ -89,6 +89,7 @@ windows go through XWayland).
 ## Quick start
 
 ```sh
+git clone https://github.com/ElipticalDrive/winlink.git && cd winlink
 ./install.sh install          # probes dependencies, symlinks ~/.local/bin/winlink (add --systemd for an optional user unit)
 winlink setup           # creates the VM and installs Windows unattended (~30 min, resumable)
 winlink apps sync       # puts the Windows apps into the KDE menu ("Windows Apps")
@@ -657,7 +658,7 @@ stop anti-cheat or DRM that looks at ACPI tables, the PCI topology or timing.
 ## Development
 
 ```sh
-python3 -m unittest discover host/tests     # 130 tests: mock agent, fake xfreerdp, live X11
+python3 -m unittest discover host/tests     # 134 tests: mock agent, fake xfreerdp, live X11
 make -C guest/agent && winlink agent-update  # rebuild and push the guest agent (mingw-w64)
 ```
 
