@@ -1,5 +1,7 @@
 # winlink: Windows apps as native Linux windows
 
+[![CI](https://github.com/ElipticalDrive/winlink/actions/workflows/ci.yml/badge.svg)](https://github.com/ElipticalDrive/winlink/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 winlink runs Windows 11 in a KVM virtual machine and shows each open Windows
 window as its own Linux window. Each Linux window has its own taskbar entry,
 icon, move/resize/minimize/maximize/close and clipboard. The Windows apps also
