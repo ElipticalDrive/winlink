@@ -448,7 +448,7 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         ms = int(jobs[0].split("FromMilliseconds(")[1].split(")")[0])
         self.assertAlmostEqual(ms, 3600_000, delta=2000)
-        self.d.last_ping = 0.0
+        self.d.last_ping = float("-inf")
         self.d.tick()
         self.assertEqual(len(jobs), 1)
 

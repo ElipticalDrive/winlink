@@ -15,21 +15,21 @@ jobs:
       matrix:
         python: ["3.11", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Install X11 test dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libx11-6
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libx11-6 openbox
       - name: Run tests
-        run: xvfb-run -a python3 -m unittest discover host/tests
+        run: xvfb-run -a sh -c 'openbox & sleep 2; python3 -m unittest discover host/tests'
       - name: Check installer syntax
         run: sh -n install.sh
 
   guest-agent:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install mingw-w64
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 make
       - name: Build agent

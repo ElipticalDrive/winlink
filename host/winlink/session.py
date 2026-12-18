@@ -381,7 +381,7 @@ class Daemon:
         self.next_start = 0.0
         self.agent = AgentClient.from_config(cfg)
         self.agent_info: dict = {}
-        self.last_ping = 0.0
+        self.last_ping = float("-inf")
         self.agent_deadline = 0.0
         self.x11 = None
         self.rec = linker.Reconciler(self._calibration(), self._policy())
@@ -603,7 +603,7 @@ class Daemon:
             now = time.monotonic()
             with self.lock:
                 self.sleeping = False
-                self.last_ping = 0.0     # ping at once: its reply carries the guest clock
+                self.last_ping = float("-inf")    # ping at once: its reply carries the guest clock
                 self.clock_next = 0.0
                 if self.proc is not None:
                     self.agent_deadline = now + float(opt(self.cfg, "agent_timeout", 120))
