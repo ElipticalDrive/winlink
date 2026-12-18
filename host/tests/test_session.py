@@ -406,13 +406,17 @@ class DaemonTest(unittest.TestCase):
         self.d.agent_deadline = 0.0             # the timeout would expire during the sleep
         for _ in range(3):
             self.d.tick()
-        self.assertEqual(len(self.mock.calls), n)   # nothing is asked of a paused guest
+        # nothing is asked of a paused guest
+        self.assertEqual([c[0] for c in self.mock.calls[n:] if c[0] != "exec"], [])
         self.assertEqual(self.d.state, "running")
         self.d._after_host_wake()
         self.assertFalse(self.vm.paused)
         self.assertFalse(self.d.sleeping)
         self.d.tick()
-        self.assertEqual(self.mock.calls[n][0], "ping")     # clock check right after the wake-up
+        # clock check right after the wake-up (the one-off cursor-size exec runs on its own
+        # thread and may land anywhere around it)
+        after = [c[0] for c in self.mock.calls[n:] if c[0] != "exec"]
+        self.assertEqual(after[0], "ping")
         self.assertEqual(self.d.state, "running")
         self.assertIs(self.d.proc, proc)
         self.assertIsNone(proc.poll())
