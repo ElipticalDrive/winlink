@@ -20,7 +20,7 @@
 #include <stdint.h>
 #include <wchar.h>
 
-#define AGENT_VERSION "1.5"
+#define AGENT_VERSION "1.6"
 #ifndef DWMWA_EXTENDED_FRAME_BOUNDS
 #define DWMWA_EXTENDED_FRAME_BOUNDS 9
 #endif
@@ -616,6 +616,17 @@ static int cmd_refresh(SOCKET s, HWND h)
     return reply_lit(s, "{\"ok\":true}");
 }
 
+static int cmd_relayout(SOCKET s, HWND h)
+{
+    if (!SetWindowPos(h, 0, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
+        LOG("relayout: SetWindowPos failed %lu", GetLastError());
+        return reply_err(s, "setwindowpos");
+    }
+    RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN);
+    return reply_lit(s, "{\"ok\":true}");
+}
+
 static int cmd_settitle(SOCKET s, HWND h, char **f, int nf)
 {
     wchar_t *t;
@@ -957,7 +968,7 @@ static int dispatch(SOCKET s, char **f, int nf)
 {
     const char *cmd = f[1];
     HWND h = NULL;
-    static const char *hcmds[] = { "move", "show", "activate", "close", "refresh", "settitle", NULL };
+    static const char *hcmds[] = { "move", "show", "activate", "close", "refresh", "relayout", "settitle", NULL };
     int i, needh = 0;
 
     for (i = 0; hcmds[i]; i++) if (!strcmp(cmd, hcmds[i])) needh = 1;
@@ -975,6 +986,7 @@ static int dispatch(SOCKET s, char **f, int nf)
     if (!strcmp(cmd, "activate")) return cmd_activate(s, h);
     if (!strcmp(cmd, "close")) { PostMessageW(h, WM_CLOSE, 0, 0); return reply_lit(s, "{\"ok\":true}"); }
     if (!strcmp(cmd, "refresh")) return cmd_refresh(s, h);
+    if (!strcmp(cmd, "relayout")) return cmd_relayout(s, h);
     if (!strcmp(cmd, "settitle")) return cmd_settitle(s, h, f, nf);
     if (!strcmp(cmd, "apps")) return cmd_apps(s);
     if (!strcmp(cmd, "put")) return cmd_put(s, f, nf);

@@ -172,18 +172,52 @@ def redact(args: list[str]) -> list[str]:
     return ["/p:***" if x.startswith("/p:") else x for x in args]
 
 
-def rdp_environment(cfg) -> dict | None:
+SHIM_SOURCE = Path(__file__).resolve().parent.parent / "shim" / "railpos.c"
+
+
+def position_shim(state_dir: Path | None = None, source: Path = SHIM_SOURCE) -> str | None:
+    """Path of the built railpos.so (see host/shim/railpos.c), compiling it when needed.
+
+    None when it cannot be built (no C compiler or Xlib headers): the session then runs
+    without it, and classic dialogs may come up blank where the window manager moves them.
+    """
+    out = (state_dir or paths()[0]) / "railpos.so"
+    try:
+        if out.exists() and out.stat().st_mtime >= source.stat().st_mtime:
+            return str(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(f".{os.getpid()}.tmp")
+        r = subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC", "-O2", "-o", str(tmp),
+                            str(source), "-ldl"], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            tmp.unlink(missing_ok=True)
+            log.warning("cannot build %s (dialogs may show blank): %s", source.name,
+                        (r.stderr.strip().splitlines() or ["compiler failed"])[-1])
+            return None
+        os.replace(tmp, out)
+        return str(out)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("cannot build %s (dialogs may show blank): %s", source.name, e)
+        return None
+
+
+def rdp_environment(cfg, shim: str | None = None) -> dict | None:
     """Environment for xfreerdp, or None for ours unchanged.
+
+    shim: railpos.so to preload, so that new windows keep the position Windows gave them.
 
     With per-app volume control, FreeRDP's own stream (all Windows sound, mixed) gets a
     name that says so and an app id that matches no window: Plasma's task manager would
     otherwise put it on every Windows window, because they all belong to this process.
     """
-    if not (opt(cfg, "rdp_sound", True) and opt(cfg, "audio_per_app", True)):
-        return None
-    from .audio import MASTER_APP_ID
-    return {**os.environ, "PULSE_PROP_OVERRIDE":
-            f'application.name="Windows (all sound)" pipewire.access.portal.app_id={MASTER_APP_ID}'}
+    env = {}
+    if shim:
+        env["LD_PRELOAD"] = " ".join(x for x in (shim, os.environ.get("LD_PRELOAD", "")) if x)
+    if opt(cfg, "rdp_sound", True) and opt(cfg, "audio_per_app", True):
+        from .audio import MASTER_APP_ID
+        env["PULSE_PROP_OVERRIDE"] = (
+            f'application.name="Windows (all sound)" pipewire.access.portal.app_id={MASTER_APP_ID}')
+    return {**os.environ, **env} if env else None
 
 
 def spawn_xfreerdp(args: list[str], log_fh=None, binary: str = "xfreerdp", env=None) -> subprocess.Popen:
@@ -386,6 +420,8 @@ class Daemon:
         self.x11 = None
         self.rec = linker.Reconciler(self._calibration(), self._policy())
         self.snapshot: dict = {}
+        self.seen_xids: set[int] = set()
+        self.fast_until = 0.0        # poll faster until then: a window just appeared
         self.last_active = time.monotonic()
         self.recent_launches: dict[int, tuple[str, float]] = {}  # pid -> (slug, time)
         self.store = None
@@ -752,7 +788,9 @@ class Daemon:
             self.x11.forget_classes()
         if self.toasts:
             self.toasts.reset()
-        self.proc = spawn_xfreerdp(args, binary=self.rdp_binary, env=rdp_environment(self.cfg))
+        shim = position_shim() if opt(self.cfg, "rdp_keep_position", True) else None
+        self.proc = spawn_xfreerdp(args, binary=self.rdp_binary,
+                                   env=rdp_environment(self.cfg, shim))
         self.proc_started = time.monotonic()
         self.proc_log = []
         self.agent_deadline = time.monotonic() + float(opt(self.cfg, "agent_timeout", 120))
@@ -946,6 +984,8 @@ class Daemon:
                 except Exception as e:  # noqa: BLE001
                     log.error("VM stop failed: %s", e)
             return 1.0
+        if time.monotonic() < self.fast_until:
+            return 0.3               # menus, submenus and dialogs tend to follow one another
         return 1.0 if n else 2.0
 
     def _x(self):
@@ -965,6 +1005,10 @@ class Daemon:
         xws = [xw for xw in x.windows_matching(lambda h: linker.is_rail_window(*h))
                if not xw.pid or not rdp_pid or xw.pid == rdp_pid]
         xs = [linker.XSide.from_xwin(xw) for xw in xws]
+        xids = {xw.xid for xw in xws}
+        if xids - self.seen_xids:
+            self.fast_until = time.monotonic() + 5.0
+        self.seen_xids = xids
         if any(w.cls == "Shell_TrayWnd" and w.exe_base == "explorer.exe" for w in wins):
             return self._desktop_session_detected(wins)
         index = self._app_index()
@@ -1027,6 +1071,9 @@ class Daemon:
             elif a.kind == "refresh":
                 log.info("link: %s", a)
                 self.agent.refresh(a.hwnd)
+            elif a.kind == "relayout":
+                log.info("link: %s", a)
+                self.agent.relayout(a.hwnd)
             elif a.kind == "withdraw":
                 log.info("link: %s", a)
                 x.withdraw(a.xid)
@@ -1058,6 +1105,9 @@ class Daemon:
             elif a.kind == "x_move":
                 log.info("link: %s", a)
                 x.request_moveresize(a.xid, *a.args)
+            elif a.kind == "x_place":
+                log.info("link: %s", a)
+                x.move_resize(a.xid, *a.args)
             elif a.kind == "set_desktop_file":
                 log.debug("link: %s", a)
                 x.set_desktop_file(a.xid, a.args[0])

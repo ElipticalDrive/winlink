@@ -51,6 +51,18 @@ class XWindowAttributes(Structure):
     ]
 
 
+class XSetWindowAttributes(Structure):
+    _fields_ = [("background_pixmap", c_ulong), ("background_pixel", c_ulong),
+                ("border_pixmap", c_ulong), ("border_pixel", c_ulong),
+                ("bit_gravity", c_int), ("win_gravity", c_int), ("backing_store", c_int),
+                ("backing_planes", c_ulong), ("backing_pixel", c_ulong), ("save_under", c_int),
+                ("event_mask", c_long), ("do_not_propagate_mask", c_long),
+                ("override_redirect", c_int), ("colormap", c_ulong), ("cursor", c_ulong)]
+
+
+CWOverrideRedirect = 1 << 9
+
+
 class XClientMessageEvent(Structure):
     _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int),
                 ("display", c_void_p), ("window", Window), ("message_type", Atom),
@@ -151,6 +163,8 @@ def _load():
         lib.XMapWindow.argtypes = [c_void_p, Window]
         lib.XMapRaised.argtypes = [c_void_p, Window]
         lib.XUnmapWindow.argtypes = [c_void_p, Window]
+        lib.XMoveResizeWindow.argtypes = [c_void_p, Window, c_int, c_int, c_uint, c_uint]
+        lib.XChangeWindowAttributes.argtypes = [c_void_p, Window, c_ulong, c_void_p]
         lib.XGrabButton.argtypes = [c_void_p, c_uint, c_uint, Window, c_int, c_uint, c_int, c_int,
                                     Window, c_ulong]
         lib.XPending.argtypes = [c_void_p]
@@ -464,6 +478,14 @@ class X11:
         self.lib.XSync(self.dpy, 0)
         return not self._had_err()
 
+    def move_resize(self, win: int, x: int, y: int, w: int, h: int) -> bool:
+        """Configure the window directly (XMoveResizeWindow).  For override-redirect windows,
+        which no WM manages; on a managed window the WM intercepts this (use request_moveresize)."""
+        self._reset_err()
+        self.lib.XMoveResizeWindow(self.dpy, win, x, y, max(1, w), max(1, h))
+        self.lib.XSync(self.dpy, 0)
+        return not self._had_err()
+
     # -- pointer buttons on another client's window ---------------------------------
     def grab_button(self, win: int, button: int = 3) -> bool:
         """Passive grab: presses of `button` on `win` come to this connection, not its owner."""
@@ -535,8 +557,12 @@ class X11:
         return self._root_message(win, "_NET_CLOSE_WINDOW", 0, 2)
 
     # -- test helpers ----------------------------------------------------------
-    def create_test_window(self, title: str, res_class: str, x=50, y=50, w=320, h=200) -> int:
+    def create_test_window(self, title: str, res_class: str, x=50, y=50, w=320, h=200,
+                           override_redirect: bool = False) -> int:
         win = self.lib.XCreateSimpleWindow(self.dpy, self.root, x, y, w, h, 0, 0, 0xFFFFFF)
+        if override_redirect:
+            attrs = XSetWindowAttributes(override_redirect=1)
+            self.lib.XChangeWindowAttributes(self.dpy, win, CWOverrideRedirect, byref(attrs))
         self.lib.XStoreName(self.dpy, win, title.encode())
         name = ctypes.create_string_buffer(b"winlinktest")
         cls = ctypes.create_string_buffer(res_class.encode())

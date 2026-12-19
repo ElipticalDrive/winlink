@@ -153,6 +153,9 @@ class AgentClient:
     def refresh(self, hwnd: int) -> dict:
         return self.call("refresh", hwnd)
 
+    def relayout(self, hwnd: int) -> dict:
+        return self.call("relayout", hwnd)
+
     def apps(self, timeout: float = 240) -> list[dict]:
         return self.call("apps", timeout=timeout).get("apps") or []
 

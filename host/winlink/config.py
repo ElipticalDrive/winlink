@@ -80,6 +80,7 @@ class Config:
     rdp_kbd: str = ""               # FreeRDP /kbd: value, empty = auto-detect
     rdp_log_level: str = "WARN"     # xfreerdp log level (STATE_DIR/xfreerdp.log)
     rdp_extra_args: str = ""        # extra xfreerdp arguments (shell syntax)
+    rdp_keep_position: bool = True  # new windows keep the position Windows chose (host/shim/railpos.c)
     rdp_sound: bool = True          # Windows audio playback on the host's default output
     rdp_microphone: bool = False    # the host's default microphone as a Windows recording device
     audio_per_app: bool = True      # one volume-control stream per Windows app and for the system sounds

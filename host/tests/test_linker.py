@@ -5,10 +5,14 @@ import unittest
 import testutil  # noqa: F401
 from mockagent import window
 from winlink.linker import (Calibration, Policy, Reconciler, WinWin, XSide, hwnd_from_wm_class,
-                            presentable, win_to_move_args, x_to_win_rect)
+                            presentable, win_rect, win_to_move_args, x_to_win_rect)
+
+
+DIALOG = 0x94C80000  # popup, caption, sysmenu: no WS_THICKFRAME
 
 
 def W(hwnd, **kw):
+    kw.setdefault("style", 0x14CF0000)  # overlapped window with WS_THICKFRAME: resizable
     return WinWin.from_dict(window(hwnd, **kw))
 
 
@@ -50,6 +54,10 @@ class LinkKeyTest(unittest.TestCase):
         fcal = Calibration(rect_mode="frame")
         self.assertEqual(win_to_move_args((107, 100, 786, 593), w, fcal), (100, 100, 800, 600))
         self.assertEqual(win_to_move_args((207, 150, 786, 593), w, fcal), (200, 150, 800, 600))
+        d = W(2, x=880, y=533, w=160, h=133, style=0x94C801C5)  # no thick frame: the same rule
+        self.assertEqual((d.fx, d.fy, d.fw, d.fh), (887, 533, 146, 126))
+        self.assertEqual(win_rect(d, fcal), (887, 533, 146, 126))
+        self.assertEqual(win_to_move_args((987, 500, 146, 126), d, fcal), (980, 500, 160, 133))
 
 
 class ReconcileTest(unittest.TestCase):
@@ -225,6 +233,118 @@ class ReconcileTest(unittest.TestCase):
             res = self.r.step(float(t), [W(1)], [X(1, x=500, override_redirect=True, iconic=False,
                                                     maximized=True)])
             self.assertEqual(kinds(res), [])
+
+    def test_unplaced_popup_is_placed_at_once(self):
+        menu = W(2, title="PopupHost", style=0x94000000, exstyle=0x8200000, owner=1,
+                 x=160, y=73, w=362, h=457, **{"class": "Microsoft.UI.Content.PopupWindowSiteBridge"})
+        self.assertFalse(presentable(menu))
+        stuck = X(2, x=0, y=0, w=1, h=1, override_redirect=True)
+        res = self.r.step(0, [W(1), menu], [X(1), stuck])
+        self.assertEqual([(a.kind, a.xid, a.args) for a in res.actions],
+                         [("x_place", stuck.xid, (160, 73, 362, 457))])
+        placed = X(2, x=160, y=73, w=362, h=457, override_redirect=True)
+        self.assertEqual(kinds(self.r.step(1, [W(1), menu], [X(1), placed])), [])
+        # not: placed popups, unmapped ones, managed windows, windows without a real rect
+        for w, x in ((menu, X(2, w=1, h=1, override_redirect=True, mapped=False)),
+                     (menu, X(2, w=1, h=1)),
+                     (W(2, owner=1, title="", w=0, h=0), stuck),
+                     (W(2, owner=1, title="", cloaked=True), stuck)):
+            r = Reconciler(Calibration(rect_mode="window"), Policy(geometry_mode="apply", state_mode="off"))
+            self.assertEqual([a.kind for a in r.step(0, [W(1), w], [X(1), x]).actions
+                              if a.kind == "x_place"], [])
+
+    def test_unplaced_popup_scale_and_modes(self):
+        menu = W(2, title="", owner=1, exstyle=0x8000000, x=210, y=95, w=250, h=500)
+        stuck = X(2, w=1, h=1, override_redirect=True)
+        r = Reconciler(Calibration(rect_mode="window", scale=1.25, dx=10, dy=-5),
+                       Policy(geometry_mode="apply"))
+        self.assertEqual(r.step(0, [menu], [stuck]).actions[0].args, (160, 80, 200, 400))
+        r = Reconciler(policy=Policy(geometry_mode="log"))
+        acts = [a for t in range(4) for a in r.step(float(t), [menu], [stuck]).actions]
+        self.assertEqual([a.kind for a in acts], ["log"])
+        r = Reconciler(policy=Policy(geometry_mode="off"))
+        self.assertEqual(r.step(0, [menu], [stuck]).actions, [])
+
+    def test_unplaced_popup_gives_up_when_reverted(self):
+        menu = W(2, title="", owner=1, exstyle=0x8000000)
+        stuck = X(2, w=1, h=1, override_redirect=True)
+        placed = X(2, override_redirect=True)
+        seq = [stuck, stuck, placed, stuck, stuck, stuck, stuck]   # the RDP client keeps reverting
+        acts = [a.kind for t, x in enumerate(seq) for a in self.r.step(float(t), [menu], [x]).actions]
+        self.assertEqual(acts, ["x_place"] * 3 + ["log"])
+        self.r.step(10, [menu], [X(2, w=1, h=1, override_redirect=True, mapped=False)])  # closed
+        self.assertEqual(kinds(self.r.step(11, [menu], [stuck])), ["x_place"])           # shown again
+
+    def test_placed_popup_shown_again_elsewhere_is_moved(self):
+        menu = W(2, title="", owner=1, exstyle=0x8000000, x=160, y=73, w=362, h=457)
+        old = X(2, x=160, y=73, w=362, h=457, override_redirect=True)
+        # a popup the client placed itself is never touched, wherever it is
+        places = lambda res: [a.args for a in res.actions if a.kind == "x_place"]
+        other = W(2, title="", owner=1, exstyle=0x8000000, x=400, y=300, w=362, h=457)
+        self.assertEqual(places(self.r.step(0, [other], [old])), [])
+        self.assertEqual(len(places(self.r.step(1, [menu], [X(2, w=1, h=1, override_redirect=True)]))), 1)
+        self.assertEqual(places(self.r.step(2, [menu], [old])), [])
+        self.r.step(3, [menu], [X(2, x=160, y=73, w=362, h=457, override_redirect=True, mapped=False)])
+        self.assertEqual(places(self.r.step(4, [other], [old])), [(400, 300, 362, 457)])
+
+    def test_new_window_at_origin_is_moved_at_once(self):
+        dlg = [W(1, x=995, y=566, w=570, h=469)]
+        res = self.r.step(0, dlg, [X(1, x=0, y=0, w=2560, h=1545)])
+        self.assertEqual([(a.kind, a.args) for a in res.actions], [("x_move", (995, 566, 570, 469))])
+        for t in (1, 2, 3, 4):   # once per X window; the settled rule takes over (rate-limited)
+            self.assertEqual(kinds(self.r.step(t, dlg, [X(1, x=0, y=0, w=2560, h=1545)])), [])
+        # a window that really is at the origin, or merely off by a frame border: no snap
+        for w, x in ((W(1, x=0, y=0), X(1, x=0, y=0, w=1600, h=600)), (W(1, x=8, y=0), X(1, x=0, y=0))):
+            r = Reconciler(Calibration(rect_mode="window"), Policy(geometry_mode="apply"))
+            self.assertEqual(kinds(r.step(0, [w], [x])), [])
+
+    def test_origin_snap_only_for_new_windows_and_apply_mode(self):
+        w = [W(1, x=400, y=300)]
+        self.r.step(0, w, [X(1, x=400, y=300)])
+        for t in (6, 7):         # long linked: the user put it there, Windows follows
+            self.assertEqual(kinds(self.r.step(t, w, [X(1, x=0, y=0)])), [])
+        self.assertEqual(kinds(self.r.step(8.6, w, [X(1, x=0, y=0)])), ["move"])
+        r = Reconciler(Calibration(rect_mode="window"), Policy(geometry_mode="log"))
+        self.assertEqual(kinds(r.step(0, w, [X(1, x=0, y=0)])), [])
+
+    def test_fixed_size_window_x_shows_window_rect_or_frame(self):
+        # live: window rect 136x133, DWM frame 122x126 (inset 7/0/7/7)
+        dlg = W(1, style=DIALOG, x=1464, y=462, w=136, h=133)
+        self.assertEqual(win_rect(dlg, Calibration()), (1471, 462, 122, 126))
+        for xs in (X(1, x=1464, y=462, w=136, h=133),      # X == full window rect
+                   X(1, x=1471, y=462, w=122, h=126),      # X == frame rect
+                   X(1, x=1471, y=462, w=170, h=150)):     # any size: never a mismatch
+            for rect_mode in ("frame", "window"):
+                r = Reconciler(Calibration(rect_mode=rect_mode), Policy(geometry_mode="apply"))
+                for t in range(30):
+                    self.assertEqual(kinds(r.step(float(t), [dlg], [xs])), [], (xs, rect_mode))
+        # a resizable window with the same numbers is corrected as before
+        r = Reconciler(Calibration(), Policy(geometry_mode="apply"))
+        win, xs = W(1, x=1464, y=462, w=136, h=133), X(1, x=1464, y=462, w=136, h=133)
+        acts = [a for t in range(4) for a in r.step(float(t), [win], [xs]).actions]
+        self.assertEqual([(a.kind, a.args) for a in acts], [("x_move", (1471, 462, 122, 126))])
+
+    def test_fixed_size_window_position_only(self):
+        dlg = W(1, style=DIALOG, x=1464, y=462, w=136, h=133)
+        # moved on X (X == window rect): Windows follows by the offset, its size unchanged
+        r = Reconciler(Calibration(), Policy(geometry_mode="apply"))
+        r.step(0, [dlg], [X(1, x=1464, y=462, w=136, h=133)])
+        acts = [a for t in range(1, 5) for a in r.step(float(t), [dlg], [X(1, x=1500, y=500, w=136, h=133)]).actions]
+        self.assertEqual([(a.kind, a.args) for a in acts], [("move", (1500, 500, 136, 133))])
+        # the same with X == frame rect: the offset is taken from the frame origin
+        r = Reconciler(Calibration(), Policy(geometry_mode="apply"))
+        r.step(0, [dlg], [X(1, x=1471, y=462, w=122, h=126)])
+        acts = [a for t in range(1, 5) for a in r.step(float(t), [dlg], [X(1, x=1507, y=500, w=122, h=126)]).actions]
+        self.assertEqual([(a.kind, a.args) for a in acts], [("move", (1500, 500, 136, 133))])
+        # a new window misplaced on X: X moves, keeping its own size
+        for xw, xh, want in ((136, 133, (1464, 462, 136, 133)), (122, 126, (1471, 462, 122, 126))):
+            r = Reconciler(Calibration(), Policy(geometry_mode="apply"))
+            acts = [a for t in range(4) for a in r.step(float(t), [dlg], [X(1, x=300, y=150, w=xw, h=xh)]).actions]
+            self.assertEqual([(a.kind, a.args) for a in acts], [("x_move", want)])
+        # the origin snap keeps the X size too
+        r = Reconciler(Calibration(rect_mode="window"), Policy(geometry_mode="apply"))
+        res = r.step(0, [W(1, style=DIALOG, x=995, y=566, w=570, h=469)], [X(1, x=0, y=0, w=584, h=476)])
+        self.assertEqual([(a.kind, a.args) for a in res.actions], [("x_move", (995, 566, 584, 476))])
 
     def test_title_mismatch_logged_once(self):
         acts = []

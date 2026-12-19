@@ -24,6 +24,7 @@ WS_CHILD = 0x40000000
 WS_POPUP = 0x80000000
 WS_CAPTION = 0x00C00000
 WS_MINIMIZEBOX = 0x00020000
+WS_THICKFRAME = 0x00040000
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_NOACTIVATE = 0x08000000
@@ -148,12 +149,14 @@ class Policy:
     giveup_backoff: float = 60.0
     state_mode: str = "apply"      # apply | log | off
     geometry_mode: str = "log"     # apply | log | off  (log until calibrated)
+    snap_window: float = 5.0       # a new X window parked at the root origin is moved at once
+    snap_min: int = 32             # ... if it is at least this far (px) from the Windows rect
     desktop_file_mode: str = "apply"
 
 
 @dataclass
 class Action:
-    kind: str                 # refresh | withdraw | show | move | x_state | x_move | set_desktop_file | log
+    kind: str                 # refresh | withdraw | show | move | relayout | x_state | x_move | x_place | set_desktop_file | log
     hwnd: int = 0
     xid: int = 0
     args: tuple = ()
@@ -236,6 +239,22 @@ def win_to_move_args(target: tuple, w: WinWin, cal: Calibration) -> tuple:
     return tuple(target)
 
 
+def fixed_rects(w: WinWin) -> list:
+    """Rects as which the RDP client may show a fixed-size window (no WS_THICKFRAME): its
+    DWM frame or its full GetWindowRect, whatever rect_mode says for resizable windows."""
+    rects = [(w.x, w.y, w.w, w.h)]
+    if w.fw > 0 and w.fh > 0:
+        rects.insert(0, (w.fx, w.fy, w.fw, w.fh))
+    return rects
+
+
+def fixed_ref_rect(w: WinWin, xr_w: tuple, cal: Calibration) -> tuple:
+    """Of those rects, the one the X window (in Windows coordinates) shows: by its size,
+    win_rect() if that does not tell."""
+    return min(fixed_rects(w), key=lambda r: (abs(r[2] - xr_w[2]) + abs(r[3] - xr_w[3]),
+                                              r != win_rect(w, cal)))
+
+
 # ----------------------------------------------------------------------------
 # filters
 # ----------------------------------------------------------------------------
@@ -305,6 +324,8 @@ class _Track:
     taskbar_fixed: int = 0
     x_acted_until: float = 0.0   # X changes before this time were caused by us
     unhidden: bool = False       # restored once because its X window was never presented
+    linked: tuple | None = None  # (xid, time it was first seen linked)
+    snapped: int = 0             # xid that got its one immediate placement
 
 
 class Reconciler:
@@ -314,6 +335,8 @@ class Reconciler:
         self.tracks: dict[int, _Track] = {}
         self.ghost_since: dict[int, float] = {}
         self.withdrawn: set[int] = set()
+        self.popups: dict[int, list] = {}   # xid -> [placements, logged, rect] of unplaced popups
+        self.placed: set[int] = set()       # popup xids we placed: the client never will
 
     def reset(self):
         """Forget all windows: the RDP client was restarted, its X windows are new ones
@@ -321,6 +344,8 @@ class Reconciler:
         self.tracks.clear()
         self.ghost_since.clear()
         self.withdrawn.clear()
+        self.popups.clear()
+        self.placed.clear()
 
     # rate limiting of corrective actions --------------------------------------
     def _may_correct(self, t: _Track, kind: str, now: float) -> bool:
@@ -502,8 +527,37 @@ class Reconciler:
                 t.geom_auth = "w"
             stable = t.last_x_rect is not None and t.last_w_rect is not None and not x_moved and not w_moved
             t.last_x_rect, t.last_w_rect = xr, wr
-            if (managed and P.geometry_mode != "off" and w.state == "normal" and xs_state == "normal"
-                    and x.mapped and not _close(xr_w, wr, C.tolerance)):
+            if t.linked is None or t.linked[0] != x.xid:
+                t.linked = (x.xid, now)
+            # A window without a sizing border (dialog) is never resized: it does not lay its
+            # controls out again, and the RDP client presents it as either its DWM frame or its
+            # full window rect.  Only its position is compared, against whichever of the two
+            # rects the X window shows, and only its position is corrected.
+            fixed = not (w.style & WS_THICKFRAME)
+            if fixed:
+                ref = fixed_ref_rect(w, xr_w, C)
+                differs = not any(_close(xr_w[:2], r[:2], C.tolerance) for r in fixed_rects(w))
+                x_target = (*win_to_x_rect(ref, C)[:2], xr[2], xr[3])
+            else:
+                ref = wr
+                differs = not _close(xr_w, wr, C.tolerance)
+                x_target = win_to_x_rect(wr, C)
+            mismatch = (managed and P.geometry_mode != "off" and w.state == "normal"
+                        and xs_state == "normal" and x.mapped and differs)
+            if (mismatch and P.geometry_mode == "apply" and t.snapped != x.xid
+                    and now - t.linked[1] <= P.snap_window and _close(xr[:2], (0, 0), C.tolerance)
+                    and not _close(xr_w[:2], ref[:2], P.snap_min)):
+                # FreeRDP sometimes leaves a new window (typically a dialog) at the root origin
+                # although Windows placed it elsewhere: it is drawn top-left while input already
+                # goes to the Windows position.  Nobody can have moved it there yet: don't wait.
+                issues.append("geometry")
+                t.snapped = x.xid
+                actions.append(Action("x_move", hwnd=w.hwnd, xid=x.xid, args=x_target,
+                                      reason=f"new window left at the origin, windows={ref} x->win={xr_w}"))
+                t.geom_since = None
+                t.x_acted_until = now + P.settle + 1.0
+                self._corrected(t, "geometry", now, actions, w.hwnd)
+            elif mismatch:
                 issues.append("geometry")
                 if not stable:
                     t.geom_since = None  # being dragged/resized: don't fight the user
@@ -517,13 +571,16 @@ class Reconciler:
                                                   reason=f"geometry mismatch (log-only) windows={wr} "
                                                          f"x->win={xr_w} x={xr}"))
                     elif t.geom_auth == "w":
-                        actions.append(Action("x_move", hwnd=w.hwnd, xid=x.xid, args=win_to_x_rect(wr, C),
-                                              reason=f"windows moved to {wr}, x->win={xr_w}"))
+                        actions.append(Action("x_move", hwnd=w.hwnd, xid=x.xid, args=x_target,
+                                              reason=f"windows moved to {ref}, x->win={xr_w}"))
                         t.geom_auth = "x"
                         t.x_acted_until = now + P.settle + 1.0
                         self._corrected(t, "geometry", now, actions, w.hwnd)
                     else:
-                        args = win_to_move_args(xr_w, w, C)
+                        if fixed:   # shift by the offset, the Windows size untouched
+                            args = (w.x + xr_w[0] - ref[0], w.y + xr_w[1] - ref[1], w.w, w.h)
+                        else:
+                            args = win_to_move_args(xr_w, w, C)
                         actions.append(Action("move", hwnd=w.hwnd, xid=x.xid, args=args,
                                               reason=f"windows={wr} x={xr_w}"))
                         t.geom_auth = "w"  # Windows may clamp (min size): then X adopts its rect
@@ -542,7 +599,50 @@ class Reconciler:
             links.append(Link(w.hwnd, x.xid, w.title, w.exe, app, w.state, xs_state, wr, xr,
                               xr_w, frame, issues))
 
-        # 5. prune state for vanished windows
+        # 5. popups FreeRDP mapped but never placed.  Menus and flyouts of WinUI apps
+        # (PopupWindowSiteBridge) get an override-redirect X window that stays 1x1 at the
+        # origin while Windows has the real rect: invisible.  No WM is involved and they are
+        # short-lived, so configure the X window directly and at once.
+        by_hwnd = {w.hwnd: w for w in wins}
+        unplaced = {}
+        for h, x in x_by_hwnd.items():
+            w = by_hwnd.get(h)
+            if (w is not None and x.mapped and x.override_redirect
+                    and not w.cloaked and w.state != "minimized"):
+                wr = win_rect(w, C)
+                # the client doesn't move such a window either when it is shown again
+                # elsewhere: once placed by us, its geometry stays ours to keep
+                if wr[2] > 1 and wr[3] > 1 and (x.w <= 1 or x.h <= 1 or (
+                        x.xid in self.placed and not _close(x_to_win_rect(x, C), wr, C.tolerance))):
+                    unplaced[x.xid] = (h, wr)
+        # the count survives a placement that held for a while (a slow revert must not become
+        # an endless fight) and starts over once the popup is unmapped or gone
+        shown = {x.xid for x in xs if x.mapped and x.override_redirect}
+        for xid in list(self.popups):
+            if xid not in shown:
+                del self.popups[xid]
+        self.placed &= {x.xid for x in xs}
+        if P.geometry_mode != "off":
+            for xid, (h, wr) in unplaced.items():
+                st = self.popups.setdefault(xid, [0, False, wr])
+                if st[2] != wr:        # Windows moved it: not a revert of our placement
+                    st[:] = [0, False, wr]
+                if P.geometry_mode != "apply":
+                    if not st[1]:
+                        st[1] = True
+                        actions.append(Action("log", hwnd=h, xid=xid,
+                                              reason=f"popup not placed (log-only) windows={wr}"))
+                elif st[0] < P.max_corrections:
+                    st[0] += 1
+                    self.placed.add(xid)
+                    actions.append(Action("x_place", hwnd=h, xid=xid, args=win_to_x_rect(wr, C),
+                                          reason=f"popup left unplaced by the RDP client, windows={wr}"))
+                elif not st[1]:
+                    st[1] = True
+                    actions.append(Action("log", hwnd=h, xid=xid,
+                                          reason="popup placement not sticking; giving up"))
+
+        # 6. prune state for vanished windows
         for h in list(self.tracks):
             if h not in all_hwnds:
                 del self.tracks[h]

@@ -75,7 +75,8 @@ class MockAgent:
         if cmd == "launch":
             self.next_pid += 1
             return {"ok": True, "pid": self.next_pid}
-        if cmd in ("move", "show", "activate", "close", "settitle", "refresh"):
+        if cmd in ("move", "show", "activate", "close", "settitle", "refresh",
+                   "relayout"):
             h = int(args[0]) if args else 0
             w = next((w for w in self.windows if w["hwnd"] == h), None)
             if w is None:

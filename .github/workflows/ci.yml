@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install X11 test dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libx11-6 openbox
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libx11-6 libx11-dev gcc openbox
       - name: Run tests
         run: xvfb-run -a sh -c 'openbox & sleep 2; python3 -m unittest discover host/tests'
       - name: Check installer syntax

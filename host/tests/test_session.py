@@ -282,10 +282,14 @@ class DaemonTest(unittest.TestCase):
         self.mock.on_quit = lambda cmd: proc.terminate()
         r = self.d.handle({"cmd": "stop-session", "force": True})
         self.assertTrue(r["ok"])
-        self.assertEqual(self.mock.calls[-1][0], "logoff")  # windows open -> logoff
+        self.assertEqual(self.last_call(), "logoff")  # windows open -> logoff
         self.d.tick()
         self.assertEqual(self.d.state, "idle")
         self.assertIsNone(self.d.proc)
+
+    def last_call(self):
+        # the one-off cursor-size exec runs on its own thread and may land after any call
+        return [c[0] for c in self.mock.calls if c[0] != "exec"][-1]
 
     def test_full_desktop_session_is_signed_out(self):
         # RAIL reattached to a session left over from `winlink desktop`: explorer shell present
@@ -293,7 +297,7 @@ class DaemonTest(unittest.TestCase):
         self.tick_until("running")
         self.mock.windows = [window(0x50, title="", exe=r"C:\Windows\explorer.exe", **{"class": "Shell_TrayWnd"})]
         self.d.tick()
-        self.assertEqual(self.mock.calls[-1][0], "logoff")
+        self.assertEqual(self.last_call(), "logoff")
         # ... but never with user windows open: report instead
         self.d.tick()
         self.mock.windows.append(window(0x60))
@@ -392,7 +396,7 @@ class DaemonTest(unittest.TestCase):
         self.mock.on_quit = lambda cmd: proc.terminate()
         time.sleep(0.1)
         self.d.tick()
-        self.assertEqual(self.mock.calls[-1][0], "logoff")
+        self.assertEqual(self.last_call(), "logoff")
         self.assertFalse(self.d.wanted)
         self.assertEqual(self.vm.stopped, 1)
 

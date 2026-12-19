@@ -42,6 +42,21 @@ class X11LiveTest(unittest.TestCase):
         self.assertFalse(d.mapped)
         self.assertFalse(XSide.from_xwin(d).visible)
 
+    def test_move_resize_override_redirect_window(self):
+        win = self.x.create_test_window("winlink popup test", "RAIL:0000F00D", 0, 0, 1, 1,
+                                        override_redirect=True)
+        try:
+            d = self.x.describe(win)
+            self.assertTrue(d.override_redirect and d.mapped)
+            self.assertEqual((d.x, d.y, d.w, d.h), (0, 0, 1, 1))
+            self.assertEqual(d.wm_state, 0)          # no WM involved
+            self.assertTrue(self.x.move_resize(win, 160, 73, 362, 457))
+            d = self.x.describe(win)                 # applied synchronously
+            self.assertEqual((d.x, d.y, d.w, d.h), (160, 73, 362, 457))
+        finally:
+            self.x.destroy_window(win)
+        self.assertFalse(self.x.move_resize(0x7FFFFFF0, 1, 1, 10, 10))
+
     def test_vanished_window_is_none(self):
         self.assertIsNone(self.x.describe(0x7FFFFFF0))
         self.assertIsNone(self.x.class_hint(0x7FFFFFF0, cached=False))

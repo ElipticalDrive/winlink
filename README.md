@@ -67,7 +67,23 @@ windows go through XWayland).
      sides are at rest, it is corrected. The side that changed last wins: a
      user move on Linux moves the Windows window, and a Windows-side restore
      restores the Linux window. If the origin is unknown, the Linux state wins
-     and the app's own window position wins.
+     and the app's own window position wins. Windows without a sizing border
+     (fixed-size dialogs) are only ever moved, never resized: their size is
+     not compared, and their position counts as matching when the Linux window
+     sits at either the visible frame or the full window rect.
+     Known limitation: with xfreerdp 3.32.2, moving a fixed-size dialog from
+     the Linux side by means other than dragging its title bar (e.g.
+     Meta+drag, keyboard move, window rules) shrinks it by its invisible
+     border each time and can clip its content; this is an xfreerdp bug
+     (FreeRDP pull request #13963, not yet merged), and closing and reopening
+     the dialog restores it.
+   - **Unplaced windows.** The RDP client sometimes leaves a new window at
+     the top-left corner although Windows placed it elsewhere. Menus and
+     flyouts of modern apps stay 1x1 pixel there (invisible), and some dialogs
+     are drawn there while input already goes to the right place. Both are
+     moved to the Windows rect as soon as they are seen, without the 1.5 s
+     wait (3 attempts per menu). After a new window appears, the reconciler
+     polls every 0.3 s for 5 s instead of every second.
    - **Refusals.** If Windows refuses a correction (for example a minimum
      window size), the next attempt goes the other way. After 3 attempts it
      backs off for 60 s.
@@ -172,6 +188,7 @@ with a random password and agent token, and it is mode 0600.
 | `rdp_hidef` | true | HiDef RemoteApp. Needed for UWP and packaged apps such as Calculator |
 | `rdp_cert` | `"ignore"` | FreeRDP `/cert:` mode. The connection is loopback into our own VM, whose certificate changes on every reinstall; use `"tofu"` to pin it |
 | `rdp_share_root` | false | Also share `/` as `\\tsclient\root`. By default only `$HOME` is shared, as `\\tsclient\home` |
+| `rdp_keep_position` | true | New windows keep the position Windows chose instead of being re-placed by the window manager (which left classic dialogs blank), and the window manager is not given Windows' minimum window size (which made small fixed-size dialogs creep across the screen). Preloads a small shim into xfreerdp, built on first use from `host/shim/railpos.c`; needs `cc` and the libX11 headers, and is skipped with a warning in `daemon.log` without them |
 | `rdp_kbd`, `rdp_log_level`, `rdp_extra_args` | `""`, WARN, `""` | Extra FreeRDP options (`rdp_extra_args` uses shell syntax) |
 | `rdp_sound` | true | Windows audio playback on the host's default output (FreeRDP `/sound`) |
 | `rdp_microphone` | false | The host's default microphone as a Windows recording device (FreeRDP `/microphone`) |
@@ -660,7 +677,7 @@ stop anti-cheat or DRM that looks at ACPI tables, the PCI topology or timing.
 ## Development
 
 ```sh
-python3 -m unittest discover host/tests     # 134 tests: mock agent, fake xfreerdp, live X11
+python3 -m unittest discover host/tests     # 150 tests: mock agent, fake xfreerdp, live X11
 make -C guest/agent && winlink agent-update  # rebuild and push the guest agent (mingw-w64)
 ```
 

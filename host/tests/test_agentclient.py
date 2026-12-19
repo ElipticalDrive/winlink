@@ -52,6 +52,8 @@ class AgentClientTest(unittest.TestCase):
         self.c.move(0x30, 1, 2, 300, 400)
         self.c.show(0x30, "minimize")
         self.assertEqual(self.mock.windows[0]["state"], "minimized")
+        self.assertTrue(self.c.relayout(0x30)["ok"])
+        self.assertEqual(self.mock.calls[-1][:2], ("relayout", "48"))
         with self.assertRaises(AgentError):
             self.c.refresh(0x999)
 
