@@ -202,6 +202,7 @@ next steps:
   winlink setup            # create + install the Windows VM (unattended, ~30 min)
   winlink apps sync        # put the Windows apps into the start menu
   winlink doctor           # check everything
+optional: 'winlink build-freerdp' builds a patched xfreerdp (stock 3.32 shrinks fixed-size dialogs moved by Meta+drag or keyboard)
 EOT
 }
 

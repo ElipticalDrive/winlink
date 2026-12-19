@@ -71,12 +71,17 @@ windows go through XWayland).
      (fixed-size dialogs) are only ever moved, never resized: their size is
      not compared, and their position counts as matching when the Linux window
      sits at either the visible frame or the full window rect.
-     Known limitation: with xfreerdp 3.32.2, moving a fixed-size dialog from
-     the Linux side by means other than dragging its title bar (e.g.
-     Meta+drag, keyboard move, window rules) shrinks it by its invisible
-     border each time and can clip its content; this is an xfreerdp bug
-     (FreeRDP pull request #13963, not yet merged), and closing and reopening
-     the dialog restores it.
+     Known limitation: moving a fixed-size dialog from the Linux side by
+     means other than dragging its title bar (e.g. Meta+drag, keyboard move,
+     window rules) shrinks it by its invisible border (14x7 px at 100 %
+     scale). With stock xfreerdp 3.32.2 every such move shrinks it again and
+     lands 7 px off, so it adds up and can clip the content. This is an
+     xfreerdp bug (FreeRDP pull request #13963, not yet merged). Closing and
+     reopening the dialog restores it. `winlink build-freerdp` builds an
+     xfreerdp with that patch into `~/.local/share/winlink/freerdp`, and
+     winlink uses it from the next connect on. It reduces the problem to a
+     single shrink on the first such move (see
+     [Patched xfreerdp](#patched-xfreerdp)).
    - **Unplaced windows.** The RDP client sometimes leaves a new window at
      the top-left corner although Windows placed it elsewhere. Menus and
      flyouts of modern apps stay 1x1 pixel there (invisible), and some dialogs
@@ -152,7 +157,8 @@ in to Windows (about 5 s). After that, launches take well under a second.
 | `winlink notifications [list \| block NAME \| unblock NAME]` | Lists the senders of Windows notifications, blocks one or allows it again. A right click on a notification does the same; see [Notifications](#notifications). |
 | `winlink agent-update [--exe F] [--put F]` | Pushes `guest/build/winlink-agent.exe` and `apps.ps1` into the guest. The agent replaces itself and the session stays up. |
 | `winlink exec CMD...` | Runs a command line in the guest and prints its output (for diagnostics). |
-| `winlink doctor` | Checks kvm, qemu, xfreerdp, the display and scale, the VM, the RDP server, the agent, the daemon, the link table and the menu. |
+| `winlink doctor` | Checks kvm, qemu, xfreerdp (and which one is in use), the display and scale, the VM, the RDP server, the agent, the daemon, the link table and the menu. |
+| `winlink build-freerdp [--prefix DIR]` | Downloads FreeRDP 3.32.2, applies `host/freerdp/rail-geometry.patch` and installs it into `~/.local/share/winlink/freerdp`. Optional; see [Patched xfreerdp](#patched-xfreerdp). |
 | `winlink setup [--iso ISO] [--force]` | Creates and installs the VM (resumable). |
 | `winlink vm start\|stop\|kill\|status\|screenshot\|console` | Controls the VM directly. |
 | `winlink vm pause\|resume` | Freezes the guest in place, or continues it. The daemon does this by itself around a host sleep (see [Host sleep](#host-sleep)). |
@@ -188,7 +194,9 @@ with a random password and agent token, and it is mode 0600.
 | `rdp_hidef` | true | HiDef RemoteApp. Needed for UWP and packaged apps such as Calculator |
 | `rdp_cert` | `"ignore"` | FreeRDP `/cert:` mode. The connection is loopback into our own VM, whose certificate changes on every reinstall; use `"tofu"` to pin it |
 | `rdp_share_root` | false | Also share `/` as `\\tsclient\root`. By default only `$HOME` is shared, as `\\tsclient\home` |
-| `rdp_keep_position` | true | New windows keep the position Windows chose instead of being re-placed by the window manager (which left classic dialogs blank), and the window manager is not given Windows' minimum window size (which made small fixed-size dialogs creep across the screen). Preloads a small shim into xfreerdp, built on first use from `host/shim/railpos.c`; needs `cc` and the libX11 headers, and is skipped with a warning in `daemon.log` without them |
+| `rdp_binary` | `""` | The `xfreerdp` to run. Empty = `~/.local/share/winlink/freerdp/bin/xfreerdp` if `winlink build-freerdp` has built it, otherwise `xfreerdp` from `PATH`. Any other value is used as given, so `"xfreerdp"` forces the system client |
+| `rdp_keep_position` | true | New windows keep the position Windows chose instead of being re-placed by the window manager (which left classic dialogs blank), and the window manager is not given Windows' minimum window size (which made small fixed-size dialogs creep across the screen; see `rdp_keep_min_size`). Preloads a small shim into xfreerdp, built on first use from `host/shim/railpos.c`; needs `cc` and the libX11 headers, and is skipped with a warning in `daemon.log` without them |
+| `rdp_keep_min_size` | `"auto"` | Whether that shim leaves the minimum window size in place. `"auto"` = only for the client built by `winlink build-freerdp`, which computes correct size hints itself and relies on minimum = maximum to mark fixed-size windows; stock `xfreerdp` gets the minimum wrong, so it is removed there. Set `true` when `rdp_binary` points at a patched client somewhere else (`build-freerdp --prefix`), `false` to always remove it |
 | `rdp_kbd`, `rdp_log_level`, `rdp_extra_args` | `""`, WARN, `""` | Extra FreeRDP options (`rdp_extra_args` uses shell syntax) |
 | `rdp_sound` | true | Windows audio playback on the host's default output (FreeRDP `/sound`) |
 | `rdp_microphone` | false | The host's default microphone as a Windows recording device (FreeRDP `/microphone`) |
@@ -215,6 +223,46 @@ Files:
 - Menu files live in `~/.local/share/applications/winlink-*.desktop`,
   `~/.local/share/desktop-directories/winlink.directory` and
   `~/.config/menus/applications-merged/winlink.menu`.
+
+### Patched xfreerdp
+
+xfreerdp 3.32.2 shrinks a fixed-size dialog by its invisible border (14x7 px
+at 100 % scale) every time it is moved from the Linux side other than by its
+title bar, and places it 7 px off; the loss adds up from move to move
+(FreeRDP pull request #13963, not yet merged). `winlink build-freerdp` builds
+a client with that patch. It reduces the problem but does not remove it:
+
+- The dialog still shrinks once, by the same amount, on its first such move,
+  because the client only learns the invisible frame from the server's answer
+  to that move. Later moves keep the size and land exactly. The content stays
+  drawn; the padding at the right and bottom edge is lost. Closing and
+  reopening the dialog restores it.
+- Rarely, if a fixed-size dialog is resized from the Windows side after that,
+  the next Linux-side move can change its size once more, because the frame
+  is not learned again.
+
+```sh
+winlink build-freerdp
+winlink daemon --stop && winlink session start   # a running session keeps the old client until it reconnects
+```
+
+It runs `host/freerdp/build.sh`, which downloads the FreeRDP 3.32.2 source,
+applies `host/freerdp/rail-geometry.patch` and installs into
+`~/.local/share/winlink/freerdp`. Nothing outside that directory is touched,
+and the system `xfreerdp` stays installed and is still required as the
+fallback. The build needs bash, gcc, cmake, ninja, about 1 GB of temporary
+space and the `-devel` packages of FreeRDP's dependencies; it takes under a
+minute on a fast machine, a few minutes on a slow one. If anything is
+missing the script stops before downloading and prints the
+`sudo dnf install ...` line for exactly the missing packages (Fedora
+package names).
+
+winlink uses the built client whenever
+`~/.local/share/winlink/freerdp/bin/xfreerdp` exists; `winlink doctor` and
+`daemon.log` (`using xfreerdp: ...`) show which one is in use. To go back to
+the system client, delete `~/.local/share/winlink/freerdp` or set
+`rdp_binary = "xfreerdp"`. `--prefix DIR` installs somewhere else; set
+`rdp_binary` to `DIR/bin/xfreerdp` to use that one.
 
 ## Installing Windows software
 

@@ -373,7 +373,7 @@ def verify_agent(cfg: config.Config | None = None, timeout: float = 150, log=pri
     Needs an X display for xfreerdp; the session is left disconnected (it stays alive)."""
     import socket
     cfg = cfg or config.load()
-    exe = vm.freerdp_binary()
+    exe = vm.freerdp_binary(cfg)
     if not exe or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         log("[verify] no display / xfreerdp: skipping agent check")
         return False

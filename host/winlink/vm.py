@@ -592,7 +592,13 @@ def wait_rdp(timeout: float) -> bool:
     return False
 
 
-def freerdp_binary() -> str | None:
+def freerdp_binary(cfg: config.Config | None = None) -> str | None:
+    """The FreeRDP client for the one-off connections here and in install.py: the one the
+    session uses (rdp_binary, or the build of `winlink build-freerdp`), else any on PATH."""
+    from . import session
+    exe = session.resolve_rdp_binary(cfg)
+    if exe != "xfreerdp" and shutil.which(exe):
+        return shutil.which(exe)
     for name in ("xfreerdp3", "xfreerdp", "sdl-freerdp3", "sdl-freerdp"):
         p = shutil.which(name)
         if p:
@@ -603,7 +609,7 @@ def freerdp_binary() -> str | None:
 def rdp_auth_check(cfg: config.Config | None = None, timeout: float = 60) -> bool:
     """Real credential check via FreeRDP's +auth-only (NLA/CredSSP)."""
     cfg = cfg or config.load()
-    exe = freerdp_binary()
+    exe = freerdp_binary(cfg)
     if not exe:
         raise VMError("xfreerdp not found")
     args = [f"/v:127.0.0.1:{cfg.rdp_port}", f"/u:{cfg.username}", f"/p:{cfg.password}",

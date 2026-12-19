@@ -421,7 +421,7 @@ def cmd_desktop(a) -> int:
             limit = float(session.opt(cfg, "rdp_hang_seconds", 5) or 0)
             for _attempt in range(5):
                 hung = []
-                p = session.spawn_xfreerdp(args, log_fh=fh)
+                p = session.spawn_xfreerdp(args, log_fh=fh, binary=session.resolve_rdp_binary(cfg))
                 rc = wait_or_kill_hung(p, int(cfg.rdp_port), limit,
                                        on_hang=lambda t, n: hung.append((t, n)))
                 if not hung:
@@ -647,6 +647,36 @@ def _agent_source_version() -> str:
         return ""
 
 
+FREERDP_BUILD_SCRIPT = Path("host") / "freerdp" / "build.sh"
+
+
+def cmd_build_freerdp(a) -> int:
+    """Build the patched xfreerdp (host/freerdp/build.sh); its output goes straight to the terminal."""
+    from . import config
+    script = config.REPO_DIR / FREERDP_BUILD_SCRIPT
+    if not script.is_file():
+        return die(f"{script} not found; build-freerdp needs the winlink source tree")
+    argv = ["bash", str(script)]
+    if a.prefix:
+        argv += ["--prefix", a.prefix]
+    try:
+        rc = subprocess.run(argv).returncode
+    except OSError as e:
+        return die(f"cannot run {script}: {e}")
+    if rc != 0:
+        print(f"winlink: building FreeRDP failed (exit code {rc}); the xfreerdp in use is unchanged",
+              file=sys.stderr)
+        return rc
+    if a.prefix:
+        exe = Path(a.prefix).expanduser() / "bin" / "xfreerdp"
+        print(f"Built {exe}. To use it, set rdp_binary = \"{exe}\" in {config.CONFIG_PATH}.")
+    else:
+        print("winlink uses the patched xfreerdp from the next connect on.")
+    print("A running session keeps its client until it reconnects: `winlink daemon --stop && winlink session start`"
+          " (the Windows apps keep running).")
+    return 0
+
+
 def cmd_doctor(a) -> int:
     results = []
 
@@ -663,12 +693,24 @@ def cmd_doctor(a) -> int:
         cfg = None
     qemu = getattr(cfg, "qemu", "qemu-system-x86_64") if cfg else "qemu-system-x86_64"
     check("qemu", bool(shutil.which(qemu)), shutil.which(qemu) or f"{qemu} not in PATH")
-    xf = shutil.which("xfreerdp")
+    from . import session as _session
+    rdp_bin = _session.resolve_rdp_binary(cfg)
+    xf = shutil.which(rdp_bin)
     ver = ""
     if xf:
-        ver = subprocess.run([xf, "--version"], capture_output=True, text=True).stdout.strip().splitlines()
+        try:
+            ver = subprocess.run([xf, "--version"], capture_output=True, text=True).stdout.strip().splitlines()
+        except OSError as e:
+            ver = [str(e)]
         ver = ver[0] if ver else ""
-    check("xfreerdp", bool(xf) and "version 3." in ver, ver or "xfreerdp (FreeRDP 3) not installed")
+    if _session.is_built_rdp_binary(rdp_bin):
+        origin = "patched build from `winlink build-freerdp`"
+    elif str(_session.opt(cfg, "rdp_binary", "") or "").strip():
+        origin = "rdp_binary from the config"
+    else:
+        origin = "from PATH; `winlink build-freerdp` builds a patched one"
+    check("xfreerdp", bool(xf) and "version 3." in ver,
+          f"{xf}: {ver} ({origin})" if xf else f"{rdp_bin} (FreeRDP 3) not found")
     disp = os.environ.get("DISPLAY")
     try:
         from .x11 import X11, display_scale_percent
@@ -838,6 +880,11 @@ def build_parser() -> argparse.ArgumentParser:
     nt.add_argument("--at", help=argparse.SUPPRESS)
     nt.add_argument("--json", action="store_true")
     nt.set_defaults(func=cmd_notifications)
+
+    bf = sub.add_parser("build-freerdp",
+                        help="build a patched xfreerdp (fixes fixed-size dialogs shrinking when moved)")
+    bf.add_argument("--prefix", help="install directory (default: ~/.local/share/winlink/freerdp)")
+    bf.set_defaults(func=cmd_build_freerdp)
 
     dc = sub.add_parser("doctor", help="check the host, VM, session and link table")
     dc.set_defaults(func=cmd_doctor)

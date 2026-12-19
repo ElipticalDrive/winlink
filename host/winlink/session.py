@@ -201,10 +201,34 @@ def position_shim(state_dir: Path | None = None, source: Path = SHIM_SOURCE) -> 
         return None
 
 
-def rdp_environment(cfg, shim: str | None = None) -> dict | None:
+SHIM_KEEP_MIN_SIZE = "WINLINK_RAILPOS_KEEP_MINSIZE"
+
+
+def keep_min_size(cfg, binary: str, state_dir: Path | None = None) -> bool:
+    """Whether railpos.so leaves the minimum window size in xfreerdp's size hints.
+
+    rdp_keep_min_size: "auto" = only for the patched build of `winlink build-freerdp`,
+    whose size hints are right (stock xfreerdp's make small dialogs creep, so the shim
+    drops them); true/false for an rdp_binary winlink cannot tell apart.
+    """
+    v = opt(cfg, "rdp_keep_min_size", "auto")
+    if isinstance(v, bool):
+        return v
+    v = str(v).strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return True
+    if v in ("0", "false", "no", "off"):
+        return False
+    return is_built_rdp_binary(binary, state_dir)
+
+
+def rdp_environment(cfg, shim: str | None = None, keep_min_size: bool = False) -> dict | None:
     """Environment for xfreerdp, or None for ours unchanged.
 
     shim: railpos.so to preload, so that new windows keep the position Windows gave them.
+    keep_min_size: tell the shim not to drop the minimum window size (see keep_min_size());
+    without a shim there is nothing to tell. A value inherited from our own environment
+    does not reach a shim that should drop it.
 
     With per-app volume control, FreeRDP's own stream (all Windows sound, mixed) gets a
     name that says so and an app id that matches no window: Plasma's task manager would
@@ -217,7 +241,39 @@ def rdp_environment(cfg, shim: str | None = None) -> dict | None:
         from .audio import MASTER_APP_ID
         env["PULSE_PROP_OVERRIDE"] = (
             f'application.name="Windows (all sound)" pipewire.access.portal.app_id={MASTER_APP_ID}')
-    return {**os.environ, **env} if env else None
+    if not env:
+        return None
+    env = {**os.environ, **env}
+    if shim:
+        if keep_min_size:
+            env[SHIM_KEEP_MIN_SIZE] = "1"
+        else:
+            env.pop(SHIM_KEEP_MIN_SIZE, None)
+    return env
+
+
+def built_rdp_binary(state_dir: Path | None = None) -> Path:
+    """Where `winlink build-freerdp` (host/freerdp/build.sh) installs the patched xfreerdp."""
+    return (state_dir or paths()[0]) / "freerdp" / "bin" / "xfreerdp"
+
+
+def resolve_rdp_binary(cfg, state_dir: Path | None = None) -> str:
+    """The xfreerdp to run: rdp_binary from the config when set, else the patched build
+    if there is one, else xfreerdp from PATH.
+
+    Called for every start, so a build that finishes while the daemon runs is used from
+    the next connect on."""
+    explicit = str(opt(cfg, "rdp_binary", "") or "").strip()
+    if explicit:
+        return os.path.expanduser(explicit)
+    built = built_rdp_binary(state_dir)
+    if built.is_file() and os.access(built, os.X_OK):
+        return str(built)
+    return "xfreerdp"
+
+
+def is_built_rdp_binary(binary: str, state_dir: Path | None = None) -> bool:
+    return binary == str(built_rdp_binary(state_dir))
 
 
 def spawn_xfreerdp(args: list[str], log_fh=None, binary: str = "xfreerdp", env=None) -> subprocess.Popen:
@@ -392,12 +448,13 @@ def setup_logging(state_dir: Path, foreground_console: bool = False):
 class Daemon:
     BACKOFF = (2, 5, 10, 30, 60)
 
-    def __init__(self, cfg, vm_module=None, x11_factory=None, rdp_binary: str = "xfreerdp"):
+    def __init__(self, cfg, vm_module=None, x11_factory=None, rdp_binary: str | None = None):
         self.cfg = cfg
         self.state_dir, self.runtime_dir = paths()
         self._vm = vm_module
         self._x11_factory = x11_factory
-        self.rdp_binary = rdp_binary
+        self.rdp_binary = rdp_binary      # None = resolve_rdp_binary(cfg) at every start
+        self._rdp_binary_logged: str | None = None
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.stopping = False
@@ -789,8 +846,15 @@ class Daemon:
         if self.toasts:
             self.toasts.reset()
         shim = position_shim() if opt(self.cfg, "rdp_keep_position", True) else None
-        self.proc = spawn_xfreerdp(args, binary=self.rdp_binary,
-                                   env=rdp_environment(self.cfg, shim))
+        binary = self.rdp_binary or resolve_rdp_binary(self.cfg, self.state_dir)
+        if binary != self._rdp_binary_logged:
+            self._rdp_binary_logged = binary
+            log.info("using xfreerdp: %s%s", binary,
+                     " (patched build from `winlink build-freerdp`)"
+                     if is_built_rdp_binary(binary, self.state_dir) else "")
+        self.proc = spawn_xfreerdp(args, binary=binary,
+                                   env=rdp_environment(
+                                       self.cfg, shim, keep_min_size(self.cfg, binary, self.state_dir)))
         self.proc_started = time.monotonic()
         self.proc_log = []
         self.agent_deadline = time.monotonic() + float(opt(self.cfg, "agent_timeout", 120))
